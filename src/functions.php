@@ -218,20 +218,52 @@ function report_query_string(array $filters, array $extra = []): string
     }));
 }
 
+function db_column_exists(PDO $pdo, string $table, string $column): bool
+{
+    static $cache = [];
+    $key = strtolower($table . '.' . $column);
+    if (array_key_exists($key, $cache)) {
+        return $cache[$key];
+    }
+
+    try {
+        $stmt = $pdo->query("SHOW COLUMNS FROM `{$table}` LIKE " . $pdo->quote($column));
+        $exists = ($stmt && $stmt->fetch() !== false);
+        $cache[$key] = $exists;
+        return $exists;
+    } catch (Throwable $e) {
+        try {
+            $stmt = $pdo->prepare("
+                SELECT COUNT(*) AS cnt
+                FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE()
+                  AND TABLE_NAME = :t
+                  AND COLUMN_NAME = :c
+            ");
+            $stmt->execute(['t' => $table, 'c' => $column]);
+            $exists = ((int) ($stmt->fetch()['cnt'] ?? 0)) > 0;
+            $cache[$key] = $exists;
+            return $exists;
+        } catch (Throwable $e2) {
+            return false;
+        }
+    }
+}
+
 function report_fetch_records(PDO $pdo, array $filters, ?int $limit = null): array
 {
     $queries = [];
     $params = [];
 
     if ($filters['type'] !== 'staff') {
-        $queries[] = report_build_student_query($filters, $params);
+        $queries[] = report_build_student_query($filters, $params, $pdo);
     }
 
     $studentOnlyStatus = in_array($filters['status'], ['collected', 'not_collected'], true)
         || in_array($filters['status_2'] ?? 'all', ['collected', 'not_collected'], true);
 
     if ($filters['type'] !== 'student' && ! $studentOnlyStatus) {
-        $queries[] = report_build_staff_query($filters, $params);
+        $queries[] = report_build_staff_query($filters, $params, $pdo);
     }
 
     if ($queries === []) {
@@ -250,19 +282,25 @@ function report_fetch_records(PDO $pdo, array $filters, ?int $limit = null): arr
     return $statement->fetchAll();
 }
 
-function report_build_student_query(array $filters, array &$params): string
+function report_build_student_query(array $filters, array &$params, ?PDO $pdo = null): string
 {
-    $conditions = ['archived_at IS NULL'];
-    report_apply_common_filters('student', $conditions, $params, $filters);
+    $hasArchivedAt = $pdo === null || db_column_exists($pdo, 'student', 'archived_at');
+    $conditions = $hasArchivedAt ? ['archived_at IS NULL'] : ['1 = 1'];
+    report_apply_common_filters('student', $conditions, $params, $filters, $pdo);
+
+    $deptField = ($pdo === null || db_column_exists($pdo, 'student', 'department')) ? 'department' : "'' AS department";
+    $refField = ($pdo === null || db_column_exists($pdo, 'student', 'reference_number')) ? 'reference_number' : "NULL AS reference_number";
+    $collectedField = ($pdo === null || db_column_exists($pdo, 'student', 'is_collected')) ? 'is_collected' : "0 AS is_collected";
+    $printedAtField = ($pdo === null || db_column_exists($pdo, 'student', 'card_printed_at')) ? 'card_printed_at' : "NULL AS card_printed_at";
 
     return "
         SELECT
             'student' AS record_type,
             id,
             matric_no AS primary_identifier,
-            reference_number,
+            {$refField},
             CONCAT_WS(' ', last_name, first_name, other_name) AS full_name,
-            department,
+            {$deptField},
             graduation_year AS extra_meta,
             email,
             card_request_type,
@@ -270,8 +308,8 @@ function report_build_student_query(array $filters, array &$params): string
             card_request_rejection_reason,
             is_submitted,
             is_printed,
-            card_printed_at,
-            is_collected,
+            {$printedAtField},
+            {$collectedField},
             card_issued_at,
             card_expires_at,
             created_at,
@@ -280,19 +318,23 @@ function report_build_student_query(array $filters, array &$params): string
         WHERE " . implode(' AND ', $conditions);
 }
 
-function report_build_staff_query(array $filters, array &$params): string
+function report_build_staff_query(array $filters, array &$params, ?PDO $pdo = null): string
 {
     $conditions = ['1 = 1'];
-    report_apply_common_filters('staff', $conditions, $params, $filters);
+    report_apply_common_filters('staff', $conditions, $params, $filters, $pdo);
+
+    $deptField = ($pdo === null || db_column_exists($pdo, 'staff', 'department')) ? 'department' : "'' AS department";
+    $refField = ($pdo === null || db_column_exists($pdo, 'staff', 'reference_number')) ? 'reference_number' : "NULL AS reference_number";
+    $printedAtField = ($pdo === null || db_column_exists($pdo, 'staff', 'card_printed_at')) ? 'card_printed_at' : "NULL AS card_printed_at";
 
     return "
         SELECT
             'staff' AS record_type,
             id,
             pf_number AS primary_identifier,
-            reference_number,
+            {$refField},
             CONCAT_WS(' ', last_name, first_name, other_name) AS full_name,
-            department,
+            {$deptField},
             CONCAT_WS(' / ', `rank`, category) AS extra_meta,
             email,
             card_request_type,
@@ -300,7 +342,7 @@ function report_build_staff_query(array $filters, array &$params): string
             card_request_rejection_reason,
             is_submitted,
             is_printed,
-            card_printed_at,
+            {$printedAtField},
             NULL AS is_collected,
             card_issued_at,
             card_expires_at,
@@ -310,27 +352,37 @@ function report_build_staff_query(array $filters, array &$params): string
         WHERE " . implode(' AND ', $conditions);
 }
 
-function report_apply_common_filters(string $table, array &$conditions, array &$params, array $filters): void
+function report_apply_common_filters(string $table, array &$conditions, array &$params, array $filters, ?PDO $pdo = null): void
 {
     report_apply_status_filter($table, $conditions, $filters['status']);
     report_apply_status_filter($table, $conditions, $filters['status_2'] ?? 'all');
 
     if ($filters['search'] !== '') {
-        $conditions[] = '(' . implode(' OR ', [
+        $searchFields = [
             'first_name LIKE :search',
             'last_name LIKE :search',
             'other_name LIKE :search',
             ($table === 'student' ? 'matric_no' : 'pf_number') . ' LIKE :search',
-            'reference_number LIKE :search',
-            'department LIKE :search',
             'email LIKE :search',
-        ]) . ')';
+        ];
+        if ($pdo === null || db_column_exists($pdo, $table, 'reference_number')) {
+            $searchFields[] = 'reference_number LIKE :search';
+        }
+        if ($pdo === null || db_column_exists($pdo, $table, 'department')) {
+            $searchFields[] = 'department LIKE :search';
+        }
+
+        $conditions[] = '(' . implode(' OR ', $searchFields) . ')';
         $params['search'] = '%' . $filters['search'] . '%';
     }
 
     if (($filters['department'] ?? '') !== '') {
-        $conditions[] = 'department = :department';
-        $params['department'] = $filters['department'];
+        if ($pdo === null || db_column_exists($pdo, $table, 'department')) {
+            $conditions[] = 'department = :department';
+            $params['department'] = $filters['department'];
+        } else {
+            $conditions[] = '1 = 0';
+        }
     }
 }
 
@@ -439,11 +491,12 @@ function report_fetch_departments(PDO $pdo, string $type = 'all'): array
 {
     $queries = [];
 
-    if ($type !== 'staff') {
-        $queries[] = "SELECT DISTINCT department FROM student WHERE archived_at IS NULL AND department IS NOT NULL AND department <> ''";
+    if ($type !== 'staff' && db_column_exists($pdo, 'student', 'department')) {
+        $archivedCondition = db_column_exists($pdo, 'student', 'archived_at') ? 'archived_at IS NULL AND ' : '';
+        $queries[] = "SELECT DISTINCT department FROM student WHERE {$archivedCondition}department IS NOT NULL AND department <> ''";
     }
 
-    if ($type !== 'student') {
+    if ($type !== 'student' && db_column_exists($pdo, 'staff', 'department')) {
         $queries[] = "SELECT DISTINCT department FROM staff WHERE department IS NOT NULL AND department <> ''";
     }
 
@@ -464,25 +517,31 @@ function report_fetch_type_status_counts(PDO $pdo, string $table, string $search
     $conditions = [];
     $params = [];
 
-    if ($table === 'student') {
+    if ($table === 'student' && db_column_exists($pdo, 'student', 'archived_at')) {
         $conditions[] = 'archived_at IS NULL';
     }
 
     if ($search !== '') {
-        $conditions[] = '(' . implode(' OR ', [
+        $searchFields = [
             'first_name LIKE :search',
             'last_name LIKE :search',
             'other_name LIKE :search',
             $identifier . ' LIKE :search',
-            'reference_number LIKE :search',
-            'department LIKE :search',
             'email LIKE :search',
-        ]) . ')';
+        ];
+        if (db_column_exists($pdo, $table, 'reference_number')) {
+            $searchFields[] = 'reference_number LIKE :search';
+        }
+        if (db_column_exists($pdo, $table, 'department')) {
+            $searchFields[] = 'department LIKE :search';
+        }
+        $conditions[] = '(' . implode(' OR ', $searchFields) . ')';
         $params['search'] = '%' . $search . '%';
     }
 
     $where = $conditions === [] ? '1 = 1' : implode(' AND ', $conditions);
-    $collectedSelect = $table === 'student'
+    $hasCollected = $table === 'student' && db_column_exists($pdo, 'student', 'is_collected');
+    $collectedSelect = $hasCollected
         ? "SUM(CASE WHEN is_collected = 1 THEN 1 ELSE 0 END) AS collected_count,
            SUM(CASE WHEN is_collected = 0 THEN 1 ELSE 0 END) AS not_collected_count"
         : "0 AS collected_count,
@@ -525,7 +584,11 @@ function record_printing_date_ensure_columns(PDO $pdo): void
 {
     foreach (['student', 'staff'] as $table) {
         auto_mail_add_column_if_missing($pdo, $table, 'card_printed_at', 'TIMESTAMP NULL DEFAULT NULL AFTER `is_printed`');
+        auto_mail_add_column_if_missing($pdo, $table, 'department', 'VARCHAR(255) NULL DEFAULT NULL');
+        auto_mail_add_column_if_missing($pdo, $table, 'reference_number', 'VARCHAR(64) NULL DEFAULT NULL');
     }
+    auto_mail_add_column_if_missing($pdo, 'student', 'is_collected', "TINYINT(1) NOT NULL DEFAULT '0'");
+    auto_mail_add_column_if_missing($pdo, 'student', 'archived_at', 'TIMESTAMP NULL DEFAULT NULL');
 }
 
 function record_printing_date_capture(PDO $pdo): void
@@ -719,20 +782,12 @@ function auto_mail_ensure_table(PDO $pdo): void
 
 function auto_mail_add_column_if_missing(PDO $pdo, string $table, string $column, string $definition): void
 {
-    $statement = $pdo->prepare("
-        SELECT COUNT(*) AS column_exists
-        FROM INFORMATION_SCHEMA.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE()
-          AND TABLE_NAME = :table_name
-          AND COLUMN_NAME = :column_name
-    ");
-    $statement->execute([
-        'table_name' => $table,
-        'column_name' => $column,
-    ]);
-
-    if ((int) ($statement->fetch()['column_exists'] ?? 0) === 0) {
-        $pdo->exec(sprintf('ALTER TABLE `%s` ADD COLUMN `%s` %s', $table, $column, $definition));
+    if (! db_column_exists($pdo, $table, $column)) {
+        try {
+            $pdo->exec(sprintf('ALTER TABLE `%s` ADD COLUMN `%s` %s', $table, $column, $definition));
+        } catch (Throwable $e) {
+            // Ignore if lack of ALTER permission on shared hosting
+        }
     }
 }
 
