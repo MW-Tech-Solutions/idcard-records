@@ -17,21 +17,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($action === 'login') {
-        $pdo = database_connect($config['db']);
         $email = strtolower(trim((string) ($_POST['email'] ?? '')));
         $password = (string) ($_POST['password'] ?? '');
 
         if ($email === '' || $password === '') {
             $loginError = 'Enter your email and password.';
         } else {
-            $user = auth_login($pdo, $email, $password);
+            try {
+                $pdo = database_connect($config['db']);
+                $user = auth_login($pdo, $email, $password);
 
-            if ($user !== null) {
-                header('Location: index.php');
-                exit;
+                if ($user !== null) {
+                    header('Location: index.php');
+                    exit;
+                }
+
+                $loginError = 'Invalid login details or account access is restricted.';
+            } catch (Throwable $e) {
+                $loginError = 'Database error: ' . $e->getMessage() . '. Please verify your database settings in config.php.';
             }
-
-            $loginError = 'Invalid login details or account access is restricted.';
         }
     }
 }
@@ -46,12 +50,35 @@ if (! auth_check()) {
 }
 
 $filters = report_filters_from_request($_GET);
-$pdo = database_connect($config['db']);
-$action = $_GET['action'] ?? $_POST['action'] ?? 'dashboard';
-$autoMailSummary = null;
-auto_mail_ensure_table($pdo);
-record_printing_date_ensure_columns($pdo);
-record_printing_date_capture($pdo);
+try {
+    $pdo = database_connect($config['db']);
+    $action = $_GET['action'] ?? $_POST['action'] ?? 'dashboard';
+    $autoMailSummary = null;
+    auto_mail_ensure_table($pdo);
+    record_printing_date_ensure_columns($pdo);
+    record_printing_date_capture($pdo);
+} catch (Throwable $e) {
+    http_response_code(500);
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Database Error - JoSTUM ID Report Centre</title>
+    <style>body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; padding: 40px; display: flex; justify-content: center; } .card { max-width: 640px; background: #1e293b; padding: 28px; border-radius: 12px; border: 1px solid #334155; } code { color: #38bdf8; background: #0f172a; padding: 3px 6px; border-radius: 4px; }</style>
+</head>
+<body>
+    <div class="card">
+        <h2 style="color: #f87171; margin-top: 0;">Database Connection / Query Error</h2>
+        <p><strong>Error Message:</strong></p>
+        <p><code>' . htmlspecialchars($e->getMessage()) . '</code></p>
+        <p style="color: #94a3b8; font-size: 0.95em;">Check your database settings in <code>config.php</code> (host, username, password, database name) and ensure all required tables from <code>wdlgdgmy_id_card.sql</code> have been imported in phpMyAdmin.</p>
+        <p><a href="index.php" style="color: #38bdf8;">Reload page</a></p>
+    </div>
+</body>
+</html>';
+    exit;
+}
 
 if ($action === 'pdf') {
     @ini_set('memory_limit', '2048M');
