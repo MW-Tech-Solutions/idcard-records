@@ -292,6 +292,7 @@ function report_build_student_query(array $filters, array &$params, ?PDO $pdo = 
     $refField = ($pdo === null || db_column_exists($pdo, 'student', 'reference_number')) ? 'reference_number' : "NULL AS reference_number";
     $collectedField = ($pdo === null || db_column_exists($pdo, 'student', 'is_collected')) ? 'is_collected' : "0 AS is_collected";
     $printedAtField = ($pdo === null || db_column_exists($pdo, 'student', 'card_printed_at')) ? 'card_printed_at' : "NULL AS card_printed_at";
+    $rejectedAtField = ($pdo === null || db_column_exists($pdo, 'student', 'card_request_rejected_at')) ? 'card_request_rejected_at' : "NULL AS card_request_rejected_at";
 
     return "
         SELECT
@@ -305,6 +306,7 @@ function report_build_student_query(array $filters, array &$params, ?PDO $pdo = 
             email,
             card_request_type,
             card_request_status,
+            {$rejectedAtField},
             card_request_rejection_reason,
             is_submitted,
             is_printed,
@@ -326,6 +328,7 @@ function report_build_staff_query(array $filters, array &$params, ?PDO $pdo = nu
     $deptField = ($pdo === null || db_column_exists($pdo, 'staff', 'department')) ? 'department' : "'' AS department";
     $refField = ($pdo === null || db_column_exists($pdo, 'staff', 'reference_number')) ? 'reference_number' : "NULL AS reference_number";
     $printedAtField = ($pdo === null || db_column_exists($pdo, 'staff', 'card_printed_at')) ? 'card_printed_at' : "NULL AS card_printed_at";
+    $rejectedAtField = ($pdo === null || db_column_exists($pdo, 'staff', 'card_request_rejected_at')) ? 'card_request_rejected_at' : "NULL AS card_request_rejected_at";
 
     return "
         SELECT
@@ -339,6 +342,7 @@ function report_build_staff_query(array $filters, array &$params, ?PDO $pdo = nu
             email,
             card_request_type,
             card_request_status,
+            {$rejectedAtField},
             card_request_rejection_reason,
             is_submitted,
             is_printed,
@@ -2391,4 +2395,91 @@ function log_pdf_error($error): void
 
     $logPath = dirname(__DIR__) . '/storage/pdf-error.log';
     @file_put_contents($logPath, '[' . date('Y-m-d H:i:s') . '] ' . $message . PHP_EOL, FILE_APPEND);
+}
+
+function card_management_reject(PDO $pdo, string $recordType, int $recordId, string $reason): array
+{
+    $table = strtolower(trim($recordType));
+    if (! in_array($table, ['student', 'staff'], true) || $recordId <= 0) {
+        return ['ok' => false, 'message' => 'Invalid record selected.'];
+    }
+
+    $reason = trim($reason);
+    if ($reason === '') {
+        return ['ok' => false, 'message' => 'Please enter a rejection reason.'];
+    }
+
+    $setParts = [
+        "card_request_status = 'rejected'",
+        'card_request_rejection_reason = :reason',
+        'updated_at = NOW()',
+    ];
+
+    if (db_column_exists($pdo, $table, 'card_request_rejected_at')) {
+        $setParts[] = 'card_request_rejected_at = NOW()';
+    }
+
+    if (db_column_exists($pdo, $table, 'card_request_approved_at')) {
+        $setParts[] = 'card_request_approved_at = NULL';
+    }
+
+    $statement = $pdo->prepare(sprintf(
+        'UPDATE `%s` SET %s WHERE id = :id LIMIT 1',
+        $table,
+        implode(', ', $setParts)
+    ));
+    $statement->execute([
+        'reason' => $reason,
+        'id' => $recordId,
+    ]);
+
+    if ($statement->rowCount() === 0) {
+        return ['ok' => false, 'message' => 'Record was not found or no changes were made.'];
+    }
+
+    return [
+        'ok' => true,
+        'message' => sprintf('%s record #%d has been rejected.', ucfirst($table), $recordId),
+    ];
+}
+
+function card_management_unreject(PDO $pdo, string $recordType, int $recordId): array
+{
+    $table = strtolower(trim($recordType));
+    if (! in_array($table, ['student', 'staff'], true) || $recordId <= 0) {
+        return ['ok' => false, 'message' => 'Invalid record selected.'];
+    }
+
+    $setParts = [
+        'card_request_status = NULL',
+        'card_request_rejection_reason = NULL',
+        'is_submitted = 1',
+        'updated_at = NOW()',
+    ];
+
+    if (db_column_exists($pdo, $table, 'card_request_rejected_at')) {
+        $setParts[] = 'card_request_rejected_at = NULL';
+    }
+
+    $statement = $pdo->prepare(sprintf(
+        'UPDATE `%s` SET %s WHERE id = :id LIMIT 1',
+        $table,
+        implode(', ', $setParts)
+    ));
+    $statement->execute([
+        'id' => $recordId,
+    ]);
+
+    if ($statement->rowCount() === 0) {
+        return ['ok' => false, 'message' => 'Record was not found or no changes were made.'];
+    }
+
+    return [
+        'ok' => true,
+        'message' => sprintf(
+            '%s record #%d has been unrejected (rejection fields cleared and marked as submitted).',
+            ucfirst($table),
+            $recordId
+        ),
+    ];
 }

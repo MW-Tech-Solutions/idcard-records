@@ -316,6 +316,65 @@ if ($action === 'send-mail') {
     exit;
 }
 
+if ($action === 'card-management') {
+    $cardManagementMessage = null;
+    $cardRequest = $_SERVER['REQUEST_METHOD'] === 'POST'
+        ? array_merge($_GET, $_POST)
+        : $_GET;
+
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        $cardAction = strtolower(trim((string) ($_POST['card_action'] ?? '')));
+        $recordType = strtolower(trim((string) ($_POST['record_type'] ?? '')));
+        $recordId = (int) ($_POST['record_id'] ?? 0);
+
+        if ($cardAction === 'reject') {
+            $reason = (string) ($_POST['rejection_reason'] ?? '');
+            $result = card_management_reject($pdo, $recordType, $recordId, $reason);
+            $cardManagementMessage = [
+                'type' => $result['ok'] ? 'success' : 'danger',
+                'text' => $result['message'],
+            ];
+        } elseif ($cardAction === 'unreject') {
+            $result = card_management_unreject($pdo, $recordType, $recordId);
+            $cardManagementMessage = [
+                'type' => $result['ok'] ? 'success' : 'danger',
+                'text' => $result['message'],
+            ];
+        }
+    }
+
+    $cardFilters = report_filters_from_request($cardRequest);
+    $cardRecords = report_fetch_records($pdo, $cardFilters);
+    $cardSummary = report_summarize($cardRecords);
+    $cardDepartments = report_fetch_departments($pdo, $cardFilters['type']);
+    $allowedPerPage = [25, 50, 75, 100];
+    $perPage = (int) ($cardRequest['per_page'] ?? 25);
+    $perPage = in_array($perPage, $allowedPerPage, true) ? $perPage : 25;
+    $currentPage = max(1, (int) ($cardRequest['page'] ?? 1));
+    $totalRecords = count($cardRecords);
+    $totalPages = max(1, (int) ceil($totalRecords / $perPage));
+    $currentPage = min($currentPage, $totalPages);
+    $pageOffset = ($currentPage - 1) * $perPage;
+    $displayRecords = array_slice($cardRecords, $pageOffset, $perPage);
+
+    echo render_view('card-management', [
+        'config' => $config,
+        'filters' => $cardFilters,
+        'records' => $cardRecords,
+        'displayRecords' => $displayRecords,
+        'summary' => $cardSummary,
+        'departments' => $cardDepartments,
+        'perPage' => $perPage,
+        'currentPage' => $currentPage,
+        'totalPages' => $totalPages,
+        'totalRecords' => $totalRecords,
+        'pageOffset' => $pageOffset,
+        'message' => $cardManagementMessage,
+        'user' => auth_user(),
+    ]);
+    exit;
+}
+
 if ($action === 'mail-records') {
     $mailHistoryMessage = null;
     $mailHistoryRequest = $_SERVER['REQUEST_METHOD'] === 'POST'

@@ -229,6 +229,9 @@ $currentCounts = $counts[$mailType][$recordType] ?? ['all' => 0, 'queued' => 0, 
         <div class="mb-4">
             <p class="sidebar-label mb-2">Tools</p>
             <nav class="nav flex-column gap-1">
+                <a class="nav-link" href="index.php?action=card-management">
+                    <i class="bi bi-credit-card-2-back me-2"></i>Card Management
+                </a>
                 <a class="nav-link" href="index.php?action=send-mail">
                     <i class="bi bi-envelope-paper me-2"></i>Send Mail
                 </a>

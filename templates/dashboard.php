@@ -257,6 +257,9 @@ $mailQueueStats = $mailQueueStats ?? ['queued' => 0, 'processing' => 0, 'sent' =
         <div class="mb-4">
             <p class="sidebar-label mb-2">Tools</p>
             <nav class="nav flex-column gap-1">
+                <a class="nav-link d-flex align-items-center justify-content-between" href="index.php?action=card-management">
+                    <span><i class="bi bi-credit-card-2-back me-2"></i>Card Management</span>
+                </a>
                 <a class="nav-link d-flex align-items-center justify-content-between" href="index.php?action=send-mail">
                     <span><i class="bi bi-envelope-paper me-2"></i>Send Mail</span>
                 </a>
